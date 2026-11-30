@@ -295,6 +295,9 @@ function syncRescueConfig(entries) {
     enabled: old.enabled !== false,
     onlyForCombos: old.onlyForCombos === true,
     timeoutMs: Number(old.timeoutMs) || 60000,
+    // 健康排序 / 推理策略默认开启，旧配置若显式关闭则沿用（不覆盖用户选择）。
+    sortByHealth: old.sortByHealth !== false,
+    reasoning: ['drop', 'keep', 'low', 'medium', 'high'].includes(old.reasoning) ? old.reasoning : 'drop',
     providers,
   };
   mkdirSync(dirname(rescuePath), { recursive: true });

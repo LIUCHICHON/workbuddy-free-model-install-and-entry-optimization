@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0 (2026-11-30)
+
+- **免费 provider 扩容**：新增 `src/free-provider-catalog.mjs` 预设目录（18 家有公开免费层的 OpenAI 兼容服务商，脱敏），与 `src/setup-free-rescue.mjs` 一键生成脚本（`--list` 列出 / `--enable id1,id2` 生成骨架 / `--dry` 预览）。密钥一律占位，绝不入库。
+- **多 key 轮换**：救援 provider 支持 `apiKeys` 数组（兼容单 `apiKey`）。单 key 429 只冷却该 key 并立即换下一个，全部 key 冷却才整体退避。冷却粒度从 provider 级细化到 key 级。
+- **健康排序**：救援通道记录最近 20 次延迟与成功率，`sortByHealth` 默认开启，实测更快更稳的通道优先尝试；`sortByHealth: false` 可退回固定顺序。新增 `/admin/reset-rescue-health` 重置端点。
+- **推理控制**：`reasoning` 策略支持 `drop`（默认，删除 `reasoning_effort`）/ `keep`（透传）/ `low` / `medium` / `high`（强制覆盖），替代原先无条件删除。
+- 配置热刷新改为 mtime + size 双判定，避免同毫秒改配置读不到新值。
+- 新增 `docs/FREE_PROVIDERS.md` 免费 provider 扩容手册；更新架构文档、示例配置。
+- 测试：新增 `tests/test-upgrades.mjs`（U1–U6，15 项），原有回归 23 项全部保持通过。
+
 ## 1.0.1 (2026-11-22)
 
 - 同步桥 v5：成员级 404 自动跳过并写入持久化黑名单，`/metrics` 暴露黑名单状态，新增清除端点 `/admin/reset-dead-members`。

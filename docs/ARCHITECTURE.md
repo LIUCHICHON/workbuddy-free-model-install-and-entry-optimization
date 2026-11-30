@@ -23,8 +23,24 @@ dsh-our-free-model standalone (:18900)  ← 需单独部署，不在本仓库
 | 1 | combo 链内换模型 | standalone combos（`src/ofm-combos.mjs` 管理） |
 | 2 | round-robin 双通道分散，抗单通道 429 | `src/setup-auto-entry.mjs` 生成 `combo:auto` |
 | 3 | 桥层跨通道同步重试、熔断降权 | `src/ollama-bridge.mjs` |
-| 4 | 外部救援通道（独立配额） | `examples/rescue-providers.example.json` |
+| 4 | 外部救援通道（独立配额，18 家免费 provider 可选 + 多 key 轮换 + 健康排序） | `examples/rescue-providers.example.json` / `src/free-provider-catalog.mjs` |
 | 5 | 服务掉线自愈 | `platforms/macos/healthcheck.sh` / Windows 计划任务 |
+
+## 救援层增强（v1.1.0）
+
+- **免费 provider 扩容**：`src/free-provider-catalog.mjs` 内置 18 家有公开免费层的 OpenAI
+  兼容服务商（脱敏），`src/setup-free-rescue.mjs` 一键生成救援骨架。
+- **多 key 轮换**：provider 的 `apiKeys` 数组逐个尝试，单 key 429 只冷却它自己，
+  立刻换下一个 key；全部冷却才整体退避 30 秒。冷却粒度从 provider 级细化到 key 级。
+- **健康排序**：每个 provider 记录最近 20 次延迟与成功率，`sortByHealth`（默认开）按
+  "成功率 + 延迟"算分，低分优先。无历史者给中性分避免饿死新通道。
+  `POST /admin/reset-rescue-health` 可清零历史。
+- **推理控制**：`reasoning` 策略 `drop`（默认删字段）/ `keep`（透传）/ `low|medium|high`
+  （强制覆盖），替代原先无条件删除 `reasoning_effort`。
+- **可观测**：`/health` 暴露 `rescue.providers[].health`，`/metrics` 暴露
+  `rescueKeyCooling` 与 `rescueHealth`。
+- 设计参照 free-claude-code（Alishahryar1）的 provider 广度，与本仓库五层兜底深度结合；
+  保持零第三方依赖、密钥不入库原则。详见 `docs/FREE_PROVIDERS.md`。
 
 ## 设备无关设计
 

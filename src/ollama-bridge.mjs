@@ -286,30 +286,101 @@ function loadCombos() {
 }
 
 // ---------- 外部救援通道 ----------
-let rescueCache = { mtime: 0, cfg: null };
+// 推理强度策略：外部通道多数不认 reasoning_effort，默认直接删除；
+// keep=原样透传客户端值；low/medium/high=强制覆盖为指定档位。
+const REASONING_POLICIES = ['drop', 'keep', 'low', 'medium', 'high'];
+let rescueCache = { mtime: 0, size: 0, cfg: null };
 function rescueConfig() {
   try {
     const st = statSync(RESCUE_FILE);
-    if (st.mtimeMs === rescueCache.mtime && rescueCache.cfg) return rescueCache.cfg;
+    // mtime + size 双判定：同一毫秒内改配置（自动化测试/快速运维）也能刷新缓存
+    if (st.mtimeMs === rescueCache.mtime && st.size === rescueCache.size && rescueCache.cfg) return rescueCache.cfg;
     const raw = JSON.parse(readFileSync(RESCUE_FILE, 'utf8'));
+    // 一个 provider 可配多个 key：apiKeys 数组优先，其次单 apiKey。
+    // 任一 key 429 只冷却该 key，换下一个 key 立即重试（多 key 轮换）。
+    const normalizeKeys = (p) => {
+      if (Array.isArray(p.apiKeys) && p.apiKeys.length) return p.apiKeys.map(String);
+      return p.apiKey ? [String(p.apiKey)] : [];
+    };
+    const reasoning = REASONING_POLICIES.includes(raw.reasoning) ? raw.reasoning : 'drop';
     const cfg = {
       enabled: raw.enabled !== false,
       onlyForCombos: raw.onlyForCombos === true,
       timeoutMs: Number(raw.timeoutMs) || 60_000,
+      sortByHealth: raw.sortByHealth !== false,   // 默认开启健康排序
+      reasoning,
       providers: (raw.providers || [])
-        .filter((p) => p && p.baseUrl && p.apiKey && p.model)
+        .map((p) => ({ ...p, keys: normalizeKeys(p) }))
+        .filter((p) => p && p.baseUrl && p.keys.length && p.model)
         .map((p) => ({
           ...p,
           baseUrl: String(p.baseUrl).replace(/\/chat\/completions\/?$/i, '').replace(/\/+$/, ''),
         })),
     };
-    rescueCache = { mtime: st.mtimeMs, cfg };
+    rescueCache = { mtime: st.mtimeMs, size: st.size, cfg };
     return cfg;
   } catch {
-    return rescueCache.cfg || { enabled: false, onlyForCombos: false, timeoutMs: 60_000, providers: [] };
+    return rescueCache.cfg || {
+      enabled: false, onlyForCombos: false, timeoutMs: 60_000,
+      sortByHealth: true, reasoning: 'drop', providers: [],
+    };
   }
 }
+// key 级冷却：键为 `${providerId}#${keyIndex}`；同时保留 provider 级冷却做整体退避。
 const rescueCool = new Map();
+const rescueKeyCool = new Map();
+const keyCoolId = (pid, idx) => `${pid}#${idx}`;
+
+// ---------- 救援健康度：按实测延迟 / 成功率动态排序 ----------
+// 每个 provider 记录滑动窗口统计，排序时“更快的、成功率高的、没在冷却的”优先。
+const RESCUE_HEALTH_FILE = process.env.OFM_RESCUE_HEALTH || join(DATA_DIR, 'rescue-health.json');
+const HEALTH_WINDOW = 20;   // 每个 provider 保留最近 20 次结果
+let rescueHealth = (() => {
+  try { return JSON.parse(readFileSync(RESCUE_HEALTH_FILE, 'utf8')) || {}; }
+  catch { return {}; }
+})();
+let healthSaveTimer = null;
+function saveHealth() {
+  if (healthSaveTimer) return;
+  healthSaveTimer = setTimeout(() => {
+    healthSaveTimer = null;
+    try {
+      mkdirSync(DATA_DIR, { recursive: true });
+      writeFileSync(RESCUE_HEALTH_FILE, JSON.stringify(rescueHealth, null, 2));
+      try { chmodSync(RESCUE_HEALTH_FILE, 0o600); } catch { /* 忽略 */ }
+    } catch { /* 健康统计落盘失败不影响主流程 */ }
+  }, 400);
+  if (healthSaveTimer.unref) healthSaveTimer.unref();
+}
+function healthOf(id) {
+  const h = rescueHealth[id] || { ok: 0, fail: 0, samples: [] };
+  const avg = h.samples.length
+    ? Math.round(h.samples.reduce((a, b) => a + b, 0) / h.samples.length) : 0;
+  const total = h.ok + h.fail;
+  const rate = total ? h.ok / total : 0.5;   // 无历史给中性成功率
+  return { avgMs: avg, ok: h.ok, fail: h.fail, rate, samples: h.samples.length };
+}
+function recordHealth(id, { ok, ms }) {
+  const h = rescueHealth[id] || { ok: 0, fail: 0, samples: [] };
+  if (ok) h.ok += 1; else h.fail += 1;
+  if (Number.isFinite(ms)) {
+    h.samples.push(ms);
+    if (h.samples.length > HEALTH_WINDOW) h.samples.shift();
+  }
+  rescueHealth[id] = h;
+  saveHealth();
+}
+/** 健康分：越低越优先。成功率高、延迟低者靠前；无历史者居中等待探测。 */
+function healthScore(p) {
+  const h = healthOf(p.id);
+  if (!h.samples) return 1000;                       // 未探测过：中性分，避免饿死新通道
+  return Math.round((1 - h.rate) * 4000 + h.avgMs);  // 失败率权重高，其次看延迟
+}
+function orderedRescueProviders(cfg) {
+  const list = [...cfg.providers];
+  if (!cfg.sortByHealth) return list;
+  return list.sort((a, b) => healthScore(a) - healthScore(b));
+}
 
 /** 单次上游尝试（带超时；失败也返回 Response，便于统一分类）。 */
 const ATTEMPT_TIMEOUT = Math.max(5_000, Number(process.env.OFM_ATTEMPT_TIMEOUT_MS) || 35_000);
@@ -506,6 +577,13 @@ function sseFramesFromJson(j, wantedModel) {
   return frame({ role: 'assistant', content }, null) + frame({}, 'stop') + 'data: [DONE]\n\n';
 }
 
+/** 按策略处理推理强度字段（在发给外部通道前调用）。 */
+function applyReasoningPolicy(body, policy) {
+  if (policy === 'keep') return;              // 保留客户端原样
+  if (policy === 'drop') { delete body.reasoning_effort; return; }
+  body.reasoning_effort = policy;             // low / medium / high 强制覆盖
+}
+
 async function tryRescue(payload, opts = {}) {
   const cfg = rescueConfig();
   if (!cfg.enabled || !cfg.providers.length) return null;
@@ -513,57 +591,85 @@ async function tryRescue(payload, opts = {}) {
   const wantStream = payload.stream === true;
   let bestTruncated = null;   // 全都被截断时，留最长的那份兜底
 
-  for (const p of cfg.providers) {
+  // 健康排序：实测快且稳的通道优先；关闭排序时沿用配置顺序。
+  const providers = orderedRescueProviders(cfg);
+
+  for (const p of providers) {
     if (opts.signal?.aborted) break;
     if ((rescueCool.get(p.id) || 0) > Date.now()) continue;
-    const body = { ...payload, model: p.model, stream: wantStream };
-    delete body.reasoning_effort;   // 外部通道多数不认这个参数
-    const started = Date.now();
-    const t = withTimeout(opts.signal, cfg.timeoutMs);
-    try {
-      const resp = await fetch(`${p.baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${p.apiKey}` },
-        body: JSON.stringify(body),
-        signal: t.signal,
-      });
-      if (resp.ok) {
-        const ct = resp.headers.get('content-type') || '';
-        if (wantStream && ct.includes('text/event-stream')) {
-          dbg('救援流式', p.id, `${Date.now() - started}ms`);
-          return { resp: rewriteModelStream(resp, payload.model), source: `rescue:${p.id}` };
+
+    // ---- 多 key 轮换：逐个 key 尝试，单 key 429 只冷却它自己 ----
+    let anyKeyAvailable = false;
+    for (let ki = 0; ki < p.keys.length; ki++) {
+      const ck = keyCoolId(p.id, ki);
+      if ((rescueKeyCool.get(ck) || 0) > Date.now()) continue;
+      anyKeyAvailable = true;
+
+      const body = { ...payload, model: p.model, stream: wantStream };
+      applyReasoningPolicy(body, cfg.reasoning);
+      const started = Date.now();
+      const t = withTimeout(opts.signal, cfg.timeoutMs);
+      try {
+        const resp = await fetch(`${p.baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${p.keys[ki]}` },
+          body: JSON.stringify(body),
+          signal: t.signal,
+        });
+        const ms = Date.now() - started;
+        if (resp.ok) {
+          const ct = resp.headers.get('content-type') || '';
+          if (wantStream && ct.includes('text/event-stream')) {
+            dbg('救援流式', p.id, `#${ki + 1} ${ms}ms`);
+            recordHealth(p.id, { ok: true, ms });
+            return { resp: rewriteModelStream(resp, payload.model), source: `rescue:${p.id}` };
+          }
+          const j = await resp.json().catch(() => null);
+          if (!j) {
+            rescueKeyCool.set(ck, Date.now() + 60_000);
+            recordHealth(p.id, { ok: false, ms });
+            continue;
+          }
+          const ch = (j.choices || [])[0] || {};
+          const content = ch.message?.content ?? '';
+          dbg('救援', p.id, `#${ki + 1} stream=${wantStream} finish=${ch.finish_reason} chars=${String(content).length} ${ms}ms`);
+          // 「输出不完整」的关键判定：finish_reason=length 说明被提供方的单次上限截断，
+          // 直接返回就是半截内容。换下一个（更快/上限更高的）通道重试，拿完整版。
+          if (ch.finish_reason === 'length' && !ch.message?.tool_calls) {
+            metrics.truncations += 1; saveMetrics();
+            recordHealth(p.id, { ok: false, ms });
+            const cand = { j, len: String(content).length, id: p.id };
+            if (!bestTruncated || cand.len > bestTruncated.len) bestTruncated = cand;
+            continue;
+          }
+          recordHealth(p.id, { ok: true, ms });
+          j.model = payload.model;
+          const out = wantStream ? sseFramesFromJson(j, payload.model) : JSON.stringify(j);
+          return {
+            resp: new Response(out, {
+              status: 200,
+              headers: { 'Content-Type': wantStream ? 'text/event-stream; charset=utf-8' : 'application/json; charset=utf-8' },
+            }),
+            source: `rescue:${p.id}`,
+          };
         }
-        const j = await resp.json().catch(() => null);
-        if (!j) { rescueCool.set(p.id, Date.now() + 60_000); continue; }
-        const ch = (j.choices || [])[0] || {};
-        const content = ch.message?.content ?? '';
-        dbg('救援', p.id, `stream=${wantStream} finish=${ch.finish_reason} chars=${String(content).length} ${Date.now() - started}ms`);
-        // 「输出不完整」的关键判定：finish_reason=length 说明被提供方的单次上限截断，
-        // 直接返回就是半截内容。换下一个（更快/上限更高的）通道重试，拿完整版。
-        if (ch.finish_reason === 'length' && !ch.message?.tool_calls) {
-          metrics.truncations += 1; saveMetrics();
-          const cand = { j, len: String(content).length, id: p.id };
-          if (!bestTruncated || cand.len > bestTruncated.len) bestTruncated = cand;
-          continue;
-        }
-        j.model = payload.model;
-        const out = wantStream ? sseFramesFromJson(j, payload.model) : JSON.stringify(j);
-        return {
-          resp: new Response(out, {
-            status: 200,
-            headers: { 'Content-Type': wantStream ? 'text/event-stream; charset=utf-8' : 'application/json; charset=utf-8' },
-          }),
-          source: `rescue:${p.id}`,
-        };
+        dbg('救援失败', p.id, `#${ki + 1} HTTP ${resp.status} ${ms}ms`);
+        // 429 冷却 5 分钟，其它错误 1 分钟；冷却粒度是 key 级。
+        rescueKeyCool.set(ck, Date.now() + (resp.status === 429 ? 5 * 60_000 : 60_000));
+        recordHealth(p.id, { ok: false, ms });
+        resp.body?.cancel?.().catch?.(() => {});
+      } catch (e) {
+        dbg('救援异常', p.id, `#${ki + 1} ${String(e?.message || e).slice(0, 80)}`);
+        rescueKeyCool.set(ck, Date.now() + 60_000);
+        recordHealth(p.id, { ok: false });
+      } finally {
+        t.done();
       }
-      dbg('救援失败', p.id, `HTTP ${resp.status} ${Date.now() - started}ms`);
-      rescueCool.set(p.id, Date.now() + (resp.status === 429 ? 5 * 60_000 : 60_000));
-      resp.body?.cancel?.().catch?.(() => {});
-    } catch (e) {
-      dbg('救援异常', p.id, String(e?.message || e).slice(0, 80));
-      rescueCool.set(p.id, Date.now() + 60_000);
-    } finally {
-      t.done();
+    }
+
+    // 该 provider 所有 key 都冷却中 → 整体短暂退避，避免每请求都全量扫一遍
+    if (!anyKeyAvailable && (rescueCool.get(p.id) || 0) <= Date.now()) {
+      rescueCool.set(p.id, Date.now() + 30_000);
     }
   }
 
@@ -967,9 +1073,13 @@ const server = http.createServer(async (req, res) => {
         lanes: { opencode: laneInfo('opencode'), kilo: laneInfo('kilo') },
         rescue: {
           enabled: rc.enabled,
-          providers: rc.providers.map((p) => ({
+          sortByHealth: rc.sortByHealth,
+          reasoning: rc.reasoning,
+          providers: orderedRescueProviders(rc).map((p) => ({
             id: p.id,
+            keys: p.keys.length,
             cooling: (rescueCool.get(p.id) || 0) > Date.now(),
+            health: healthOf(p.id),
           })),
         },
         metrics: metricsSnapshot(),
@@ -988,6 +1098,12 @@ const server = http.createServer(async (req, res) => {
         rescueCooling: [...rescueCool.entries()]
           .filter(([, until]) => until > Date.now())
           .map(([id, until]) => ({ id, until: new Date(until).toISOString() })),
+        rescueKeyCooling: [...rescueKeyCool.entries()]
+          .filter(([, until]) => until > Date.now())
+          .map(([id, until]) => ({ id, until: new Date(until).toISOString() })),
+        rescueHealth: Object.fromEntries(
+          Object.keys(rescueHealth).map((id) => [id, healthOf(id)])
+        ),
       });
     }
     // POST /admin/reset-lanes：手动解除全部通道熔断与成员/救援冷却（运维操作用）
@@ -995,6 +1111,7 @@ const server = http.createServer(async (req, res) => {
       laneState = {};
       memberCool.clear();
       rescueCool.clear();
+      rescueKeyCool.clear();   // 多 key 轮换：key 级冷却一并解除
       rrCursor = 0;            // 轮询游标一并归零，让下次从首个成员开始（便于复现特定成员）
       flushLaneState();
       return json(res, 200, { ok: true, lanes: { opencode: laneInfo('opencode'), kilo: laneInfo('kilo') } });
@@ -1005,6 +1122,13 @@ const server = http.createServer(async (req, res) => {
       const n = Object.keys(deadMembers).length;
       deadMembers = {};
       flushDeadMembers();
+      return json(res, 200, { ok: true, cleared: n });
+    }
+    // POST /admin/reset-rescue-health：清空救援通道健康统计（换 key / 服务商恢复后重新探测）
+    if (path === '/admin/reset-rescue-health' && req.method === 'POST') {
+      const n = Object.keys(rescueHealth).length;
+      rescueHealth = {};
+      saveHealth();
       return json(res, 200, { ok: true, cleared: n });
     }
     if (path === '/api/version') {

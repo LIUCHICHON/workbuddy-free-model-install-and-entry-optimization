@@ -1,19 +1,33 @@
 {
-  "_comment": "救援通道配置示例（脱敏）。复制为 rescue-providers.json 并把 apiKey 换成真实密钥。真实文件含密钥，权限应为 600，禁止提交到 git / 分享给他人。顺序即优先级：数组第一个最先尝试（当前：agnes → sensenova → glm-4-flash）。",
+  "_comment": "救援通道配置示例（脱敏）。复制为 rescue-providers.json 并把 apiKey 换成真实密钥。真实文件含密钥，权限应为 600，禁止提交到 git / 分享给他人。可用 `node src/setup-free-rescue.mjs --list` 查看全部 18 家免费 provider，或用 --enable 自动生成骨架。详见 docs/FREE_PROVIDERS.md。",
   "enabled": true,
   "onlyForCombos": false,
   "timeoutMs": 60000,
+  "sortByHealth": true,
+  "reasoning": "drop",
+  "_fieldDoc": {
+    "sortByHealth": "默认 true：按实测延迟/成功率动态排序救援通道；false 则按数组顺序。",
+    "reasoning": "drop=删除推理参数(默认) / keep=透传客户端值 / low,medium,high=强制档位。",
+    "apiKeys": "数组形式支持多 key 轮换，429 时换下一个 key；兼容单个 apiKey 字段。"
+  },
   "providers": [
     {
-      "id": "agnes-2.5-flash",
-      "name": "外部直连·首选（示例）",
-      "baseUrl": "https://api.example-b.com/v1",
+      "id": "groq",
+      "name": "救援·Groq（示例，速度快）",
+      "baseUrl": "https://api.groq.com/openai/v1",
+      "apiKeys": ["gsk-REPLACE-ME-1", "gsk-REPLACE-ME-2"],
+      "model": "llama-3.3-70b-versatile"
+    },
+    {
+      "id": "openrouter",
+      "name": "救援·OpenRouter（示例，免费模型多）",
+      "baseUrl": "https://openrouter.ai/api/v1",
       "apiKey": "sk-REPLACE-ME",
-      "model": "agnes-2.5-flash"
+      "model": "deepseek/deepseek-chat-v3-0324:free"
     },
     {
       "id": "sensenova-6.8-flash-lite",
-      "name": "外部直连·次选（示例）",
+      "name": "外部直连·旧版首选（示例）",
       "baseUrl": "https://api.example-a.com/v1",
       "apiKey": "sk-REPLACE-ME",
       "model": "sensenova-6.8-flash-lite"

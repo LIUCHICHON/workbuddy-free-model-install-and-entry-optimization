@@ -3,7 +3,7 @@
 > 把一堆免费大模型，收敛成**一个稳定、能自动兜底的总入口**。
 > 本仓库由原先的 **macOS 工程版** + **Windows 一键安装包** 合并而来，统一为跨平台、平台无关的 GitHub 通用格式。
 
-[English](README.en.md) · [操作手册](docs/USER_GUIDE.md) · [架构](docs/ARCHITECTURE.md) · [安全说明](docs/SECURITY.md)
+[English](README.en.md) · [操作手册](docs/USER_GUIDE.md) · [架构](docs/ARCHITECTURE.md) · [免费 provider 扩容](docs/FREE_PROVIDERS.md) · [安全说明](docs/SECURITY.md)
 
 ## 一句话结论
 
@@ -18,6 +18,7 @@
 | 通道级 429 把回复截断 | 桥层识别通道限流，同步换道重发，输出不再半截 |
 | 服务掉线没人管 | macOS launchd KeepAlive + 健康检查自愈；Windows 计划任务崩溃每分钟重启 |
 | 换一台设备就跑不起来 | 路径全部由脚本自身位置 + `$HOME` / `%USERPROFILE%` 推导，环境变量可覆盖 |
+| 免费通道太少、一断全断 | 18 家免费 provider 预设目录 + 一键生成脚本，多 key 轮换、健康排序自动择优（见[扩容手册](docs/FREE_PROVIDERS.md)） |
 
 上游 `dsh-our-free-model` standalone 需单独部署，本仓库不含其源码。
 
@@ -41,6 +42,8 @@
 ├── src/                       # 平台无关核心（Mac / Windows 共用）
 │   ├── ollama-bridge.mjs      #   桥：熔断、救援、截断换道、指标
 │   ├── setup-auto-entry.mjs   #   自动搜模型 + 生成 combo:auto + 导入 WorkBuddy
+│   ├── free-provider-catalog.mjs # 18 家免费 provider 预设目录（脱敏）
+│   ├── setup-free-rescue.mjs  #   一键生成救援配置骨架（--list / --enable / --dry）
 │   ├── ofm-combos.mjs         #   combo 增删改查
 │   ├── healthcheck.mjs        #   模型逐个探活 / 链路自检
 │   ├── verify.mjs             #   端到端验证
@@ -51,7 +54,8 @@
 ├── examples/                  #   配置模板（密钥均为占位符）
 ├── docs/                      #   中文手册、架构、双平台部署、安全
 ├── skills/                    #   两个 WorkBuddy 用户级 Skill
-└── tests/run-regression.mjs   #   10 个场景（R1–R10）回归
+├── tests/run-regression.mjs   #   10 个场景（R1–R10）回归
+└── tests/test-upgrades.mjs    #   升级项专项（U1–U6：多 key / 健康排序 / 推理控制）
 ```
 
 ## 与旧版的文件对应
@@ -75,6 +79,7 @@
 for f in src/*.mjs tests/*.mjs; do node --check "$f"; done
 for f in platforms/macos/*.sh; do bash -n "$f"; done
 node tests/run-regression.mjs
+node tests/test-upgrades.mjs
 ```
 
 ## 安全
