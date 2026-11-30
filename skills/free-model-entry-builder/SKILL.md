@@ -1,7 +1,7 @@
 ---
 name: free-model-entry-builder
 description: 一键生成免费大模型"总入口"combo:auto 的技能。为 dsh-our-free-model standalone 创建/更新一条 combo:auto（默认 round-robin 双通道负载分散，抗 429），成员为 OpenCode + kilo 双通道自动择优，并可选接入 WorkBuddy models.json 置顶。脚本设备无关，靠环境变量 + 自动探测，可搬到其它 Mac/设备直接运行。当用户要"建总入口""生成总入口""一键接入 WorkBuddy 免费模型""换设备重装总入口""复制这套免费模型链路"时使用。
-version: 1.0.0
+version: 1.1.0
 agent_created: true
 ---
 
@@ -22,7 +22,16 @@ agent_created: true
 
 ## 脚本位置
 
-`src/setup-auto-entry.mjs`（Node 脚本，无第三方依赖）
+全部在 `scripts/`，均为 Node 脚本，无第三方依赖：
+
+| 脚本 | 用途 |
+|---|---|
+| `setup-auto-entry.mjs` | 生成/更新 `combo:auto` 总入口，可选接入 WorkBuddy |
+| `setup-free-rescue.mjs` | 从 18 家免费 provider 预设目录一键生成救援配置骨架 |
+| `free-provider-catalog.mjs` | 免费 provider 预设目录（数据源，脱敏，无密钥） |
+
+> 本 skill 中的脚本是发布副本：默认 forward key 写为占位符 `REPLACE_WITH_YOUR_FORWARD_KEY`，
+> 与仓库 `src/`（用运行时的 `ollama-bridge-free`）有意不同。功能逻辑完全一致。
 
 ## 用法
 
@@ -35,6 +44,18 @@ node setup-auto-entry.mjs                    # 创建/更新 combo:auto（默认
 node setup-auto-entry.mjs --wb               # 额外插入 WorkBuddy models.json 置顶（会先备份）
 node setup-auto-entry.mjs --strategy smart   # 指定策略（fallback/round-robin/smart/usage/pace）
 ```
+
+免费 provider 扩容（把救援通道从 2 条扩到十几家）：
+
+```bash
+node setup-free-rescue.mjs --list                     # 列出 18 家免费 provider（脱敏目录）
+node setup-free-rescue.mjs --enable groq,openrouter   # 生成救援配置骨架（密钥占位）
+node setup-free-rescue.mjs --enable groq --dry        # 只预览不落盘
+```
+
+生成后把 `sk-REPLACE-ME` 换成自己申请的 key、重启桥即可。桥支持多 key 轮换
+（`apiKeys` 数组）、健康排序（`sortByHealth`，默认开）、推理控制（`reasoning`:
+drop/keep/low/medium/high）。详见仓库 `docs/FREE_PROVIDERS.md`。
 
 ## 环境变量（都可选，换设备时按需设）
 
@@ -52,7 +73,7 @@ node setup-auto-entry.mjs --strategy smart   # 指定策略（fallback/round-rob
 ## 换设备运行步骤
 
 1. 目标设备先装好 **Node.js ≥ 18**（脚本用内置 `fetch` / `AbortSignal.timeout`；低于 18 会直接给出升级提示并退出），再装 dsh-our-free-model standalone + ofm-bridge 并跑起来。
-2. 拷贝本 skill 的 `src/setup-auto-entry.mjs` 到目标设备（或把整个 skill 目录拷过去）。
+2. 拷贝本 skill 的 `scripts/setup-auto-entry.mjs` 到目标设备（或把整个 skill 目录拷过去）。
 3. 若目标设备路径/端口非默认，用环境变量指定，例如：
    ```bash
    OFM_HOME=~/ofm-data OFM_BRIDGE_PORT=12000 node setup-auto-entry.mjs --dry
@@ -80,8 +101,8 @@ node setup-auto-entry.mjs --strategy smart   # 指定策略（fallback/round-rob
 2. 读 `catalog.json`：`kiloRows` 是 kilo 通道模型、`entries` 是 OpenCode 通道模型；排除不稳定项（`inclusionai/ling-3.2-flash:free`、`liquid/lfm-3-1.7b:free`）。
 3. 组装成员：OpenCode 优质 6 个 + kilo 8 个。
 4. 登录 standalone 管理接口 `/api/management/session`（用 managementKey），`GET /routing` 判断是否已存在 `combo:auto`，`POST /routing/save`（body 为 `{ combo: {...} }`）upsert。
-5. `--wb` 时：**探测上游 `/v1/models` 真实清单**，重建 WorkBuddy 桥内条目（⓪ 总入口 + ①..⑤ 专项 combo + 单模型按双通道分组，排除不稳定项），**保留外部直连条目**（非桥地址，如 sensenova/glm/agnes），备份后整表写回。名称尽量沿用已有条目，新条目自动编号，重复运行幂等。
-6. `--wb` 时同时**刷新桥的外部救援通道配置** `~/.our-free-model/rescue-providers.json`（取 models.json 里带 apiKey 的外部直连条目，按 `RESCUE_RANK` 排序：`agnes` → `sensenova` → `glm-4-flash`），免费池整段限流时桥会自动降级到这里。
+5. `--wb` 时：**探测上游 `/v1/models` 真实清单**，重建 WorkBuddy 桥内条目（⓪ 总入口 + ①..⑤ 专项 combo + 单模型按双通道分组，排除不稳定项与**上游已下线的 id**），**保留外部直连条目**（非桥地址，如 sensenova / glm-4-flash），备份后整表写回。名称尽量沿用已有条目，新条目自动编号，重复运行幂等。
+6. `--wb` 时同时**刷新桥的外部救援通道配置** `~/.our-free-model/rescue-providers.json`（取 models.json 里带 apiKey 的外部直连条目，按 `RESCUE_RANK` 排序：`sensenova` → `glm-4-flash`；`agnes-2.5-flash` 因不做实名认证、每次必 429 已排除），免费池整段限流时桥会自动降级到这里。
 
 ## 稳定性设计（抗 429 五层）
 
@@ -97,7 +118,7 @@ node setup-auto-entry.mjs --strategy smart   # 指定策略（fallback/round-rob
    - 每次尝试 35s 超时，慢模型/挂死上游不会拖垮整条链。
 4. **空正文守卫（桥层）**：HTTP 200 但 `message.content` 为空 + `finish_reason=length`，说明推理型成员把 token 预算全烧在隐藏推理上（实测 `completion_tokens=512 / content=null`，客户端表现为"空白回复/像崩了"）。这类响应视为失败，立即换下一个成员。仅对非流式生效（SSE 已发出的 chunk 无法回收）。
 5. **外部救援降级（桥层，最后一道）**：免费池整段不可用时，自动降级到**独立配额的外部直连**（`~/.our-free-model/rescue-providers.json`，由 `--wb` 从 models.json 的外部直连条目自动生成）。流式/非流式都支持，返回时把 `model` 字段改回客户端请求的名字。
-   - **救援通道顺序（2026-11-14 用户指定）：`agnes-2.5-flash` → `sensenova-6.8-flash-lite` → `glm-4-flash`**。桥按配置文件 `providers` 数组顺序依次尝试（改顺序只改数组，热加载生效）；`--wb` 重跑时按脚本内 `RESCUE_RANK`（agnes=0 / sensenova=1 / glm=2）还原同一顺序。`glm-4-flash` 固定排最后：仅 ~18 tok/s、长请求还会 500/截断，排前面会导致**长回复还没写完就超时/被截断**，表现为"结果输出不完整"。
+   - **救援通道顺序（2026-11-14 用户指定）：`sensenova-6.8-flash-lite` → `glm-4-flash`**（只保留 2 个；`agnes-2.5-flash` 不做实名认证、每次必 429，已从配置与脚本中排除）。桥按配置文件 `providers` 数组顺序依次尝试（改顺序只改数组，热加载生效）；`--wb` 重跑时按脚本内 `RESCUE_RANK`（sensenova=0 / glm=1）还原同一顺序。`glm-4-flash` 固定排最后：仅 ~18 tok/s、长请求还会 500/截断，排前面会导致**长回复还没写完就超时/被截断**，表现为"结果输出不完整"。
    - **截断检测**：救援返回 `finish_reason=length` 视为不完整，自动换下一个通道重试拿完整版；全部都被截断时才返回最长的一份，并带 `X-OFM-Truncated: 1` 响应头。
    - 救援也失败时返回**中文可读错误**（含各通道恢复时间），不再抛上游原始 JSON。
 
@@ -115,7 +136,7 @@ node setup-auto-entry.mjs --strategy smart   # 指定策略（fallback/round-rob
 
 ## 验证口诀（完成即验证）
 
-- 一键回归（10 个场景 R1–R10，含熔断/空正文/截断/救援/指标 + 真实冒烟）：`node <ofm-bridge>/tests/run-regression.mjs`（`SKIP_REAL=1` 只跑受控部分）。
+- 一键回归（21 项，含熔断/空正文/截断/救援/指标/404 模型下线 + 真实冒烟）：`node <ofm-bridge>/tests/run-regression.mjs`（`SKIP_REAL=1` 只跑受控部分）。
 - `--dry` 探测的路径/端口/成员正确。
 - 正式跑后：`node ofm-combos.mjs get`（或 `GET /routing`）确认 `combo:auto` 成员数符合预期、含双通道。
 - 经桥实测出字：`curl -s http://127.0.0.1:<桥>/v1/chat/completions -H "Authorization: Bearer <key>" -d '{"model":"combo:auto",...}'` 返回 200 出字。
