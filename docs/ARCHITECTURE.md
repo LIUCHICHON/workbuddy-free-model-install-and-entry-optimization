@@ -24,6 +24,7 @@ dsh-our-free-model standalone (:18900)  ← 需单独部署，不在本仓库
 | 2 | round-robin 双通道分散，抗单通道 429 | `src/setup-auto-entry.mjs` 生成 `combo:auto` |
 | 3 | 桥层跨通道同步重试、熔断降权 | `src/ollama-bridge.mjs` |
 | 4 | 外部救援通道（独立配额，18 家免费 provider 可选 + 多 key 轮换 + 健康排序） | `examples/rescue-providers.example.json` / `src/free-provider-catalog.mjs` |
+| 5 | 聚合通道独立 lane（自配 aggregate provider 不受 OpenCode/Kilo 熔断牵连） | `src/ollama-bridge.mjs` 的 `AGGREGATE_LANE_PREFIX` / `laneOf` |
 | 5 | 服务掉线自愈 | `platforms/macos/healthcheck.sh` / Windows 计划任务 |
 
 ## 救援层增强（v1.1.0）

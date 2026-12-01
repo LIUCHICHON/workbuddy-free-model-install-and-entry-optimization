@@ -100,8 +100,13 @@ const CROSS_CHANNEL_POOL = [
 // 带命名空间前缀的走 Kilo 聚合（nvidia/ cohere/ baidu/ kilo-auto/ …），
 // 其余裸名走 OpenCode（deepseek-v4.1-flash-free、glm-5.3-flash-free …）。
 const KILO_LANE_PREFIX = /^(kilo|nvidia|cohere|baidu|particle-ai|dots-studio|stealth|reflection|openrouter|google|meta|mistralai|qwen|moonshotai|z-ai|minimax|x-ai|openai)\//i;
-const laneOf = (model = '') => (KILO_LANE_PREFIX.test(model) ? 'kilo' : 'opencode');
-const LANE_LABEL = { opencode: 'OpenCode', kilo: 'Kilo', rescue: '外部救援' };
+// 聚合通道（standalone 里用户自配的 aggregate provider，如智谱 glm-cn）：
+// 配额独立于 OpenCode/Kilo，用单独 lane，避免被它们的熔断牵连（2026-12-01 加）。
+// 前缀取 registry.json 的 provider id + '/'；刻意排除 baidu/cohere/mistral/openrouter
+// 这些与 Kilo 前缀重名的 id，防止把 Kilo 成员误判成 aggregate。
+const AGGREGATE_LANE_PREFIX = /^(glm-cn|zai|zai_api|glm|siliconflow|deepinfra|together|groq|cerebras|chutes|featherless|sambanova|wandb|huggingface|llm7|cloudflare|nvidia_nim|alibaba_cloud)\//i;
+const laneOf = (model = '') => (AGGREGATE_LANE_PREFIX.test(model) ? 'aggregate' : KILO_LANE_PREFIX.test(model) ? 'kilo' : 'opencode');
+const LANE_LABEL = { opencode: 'OpenCode', kilo: 'Kilo', aggregate: '聚合通道', rescue: '外部救援' };
 
 // ---------- 持久化状态 ----------
 const DATA_DIR = OFM_DIR;
@@ -510,7 +515,7 @@ function quotaExhaustedResponse(lastDetail, extraNote = '') {
       message: `${head}，外部救援通道也未成功，请稍后重试。${extraNote}`,
       type: 'rate_limit_error',
       code: 'ALL_FREE_LANES_EXHAUSTED',
-      lanes: { opencode: laneInfo('opencode'), kilo: laneInfo('kilo') },
+      lanes: { opencode: laneInfo('opencode'), kilo: laneInfo('kilo'), aggregate: laneInfo('aggregate') },
       lastUpstream: lastDetail || null,
     },
   }), {
@@ -1070,7 +1075,7 @@ const server = http.createServer(async (req, res) => {
         upstream: UPSTREAM,
         localOllama: LOCAL,
         models: (await freeModels()).length,
-        lanes: { opencode: laneInfo('opencode'), kilo: laneInfo('kilo') },
+        lanes: { opencode: laneInfo('opencode'), kilo: laneInfo('kilo'), aggregate: laneInfo('aggregate') },
         rescue: {
           enabled: rc.enabled,
           sortByHealth: rc.sortByHealth,
@@ -1089,7 +1094,7 @@ const server = http.createServer(async (req, res) => {
     if (path === '/metrics') {
       return json(res, 200, {
         metrics: metricsSnapshot(),
-        lanes: { opencode: laneInfo('opencode'), kilo: laneInfo('kilo') },
+        lanes: { opencode: laneInfo('opencode'), kilo: laneInfo('kilo'), aggregate: laneInfo('aggregate') },
         deadMembers: Object.entries(deadMembers).map(([id, v]) => ({
           id,
           at: new Date(v.at).toISOString(),
@@ -1114,7 +1119,7 @@ const server = http.createServer(async (req, res) => {
       rescueKeyCool.clear();   // 多 key 轮换：key 级冷却一并解除
       rrCursor = 0;            // 轮询游标一并归零，让下次从首个成员开始（便于复现特定成员）
       flushLaneState();
-      return json(res, 200, { ok: true, lanes: { opencode: laneInfo('opencode'), kilo: laneInfo('kilo') } });
+      return json(res, 200, { ok: true, lanes: { opencode: laneInfo('opencode'), kilo: laneInfo('kilo'), aggregate: laneInfo('aggregate') } });
     }
     // POST /admin/reset-dead-members：清空「上游已下线模型」黑名单
     // （上游可能把模型加回来，清空后桥会重新探测它们）

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0 (2026-12-01)
+
+- **聚合通道独立 lane**：新增 `AGGREGATE_LANE_PREFIX`，把用户在 standalone 里自配的 aggregate provider（智谱 `glm-cn`、`zai`、`zai_api`、硅基流动、DeepInfra、Groq 等）划入独立 `aggregate` lane。此前这些模型因前缀不在 Kilo 名单里被判成 `opencode`，OpenCode 熔断时会被连带挡掉——即使它配额完全独立。`/health` 的 `lanes` 现返回三通道状态。
+- 刻意排除 `baidu` / `cohere` / `mistral` / `openrouter` 等与 Kilo 前缀重名的 provider id，避免误判。
+- 实测：接入智谱 `glm-cn/glm-4-flash` 后，`combo:daily` 从「无可用通道」恢复出字，`combo:fast`/`combo:auto` 可用数同步 +1。
+
 ## 1.1.0 (2026-11-30)
 
 - **免费 provider 扩容**：新增 `src/free-provider-catalog.mjs` 预设目录（18 家有公开免费层的 OpenAI 兼容服务商，脱敏），与 `src/setup-free-rescue.mjs` 一键生成脚本（`--list` 列出 / `--enable id1,id2` 生成骨架 / `--dry` 预览）。密钥一律占位，绝不入库。
